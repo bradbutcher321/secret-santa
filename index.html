@@ -69,6 +69,9 @@
   .endcard .shh { font-size: 19px; }
   .btn { margin-top: 20px; font-family: inherit; font-size: 22px; font-weight: 700; color: #fff; background: #1f7a4c; border: 0;
          border-radius: 40px; padding: 15px 30px; min-height: 56px; box-shadow: 0 4px 0 #145336; }
+  .tapsound { position: fixed; left: 50%; transform: translateX(-50%); top: max(16px, env(safe-area-inset-top)); z-index: 8;
+              font-family: inherit; font-size: 20px; font-weight: 700; color: #fff; background: rgba(8,16,36,.82); border: 2px solid #ffd34d;
+              border-radius: 40px; padding: 12px 24px; white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
   #pause { background: rgba(8,16,36,.8); z-index: 9; }
   #pause .btn { font-size: 26px; padding: 20px 36px; }
   #bad { background: #3d0912; font-size: 22px; line-height: 1.45; }
@@ -127,6 +130,7 @@
   </div>
 </div>
 
+<button id="tapSound" class="tapsound hide">🔇 Tap here for sound</button>
 <div id="pause" class="ov hide"><button class="btn" id="resumeBtn">▶ Keep watching</button></div>
 <div id="bad" class="ov hide"><div>🎅 Oh no! This link is missing its secret code.<br><br>Please ask Brad to text it to you again.</div></div>
 
@@ -1079,12 +1083,22 @@ function buildScore() {
 // ====================================================================================
 // Playback
 // ====================================================================================
-const P = { on: false, base: 0, perf0: 0, paused: false, next: 0, ended: false };
+// The show runs on the sound clock while sound is playing, and on the plain clock when
+// it isn't (the phone refused to start sound, or it was interrupted), so the pictures
+// never wait on the sound. Switching clocks keeps the show time where it was.
+const P = { on: false, base: 0, perf0: 0, mode: null, held: null, next: 0, ended: false };
+const audioLive = () => !!(A.ctx && A.ctx.state === 'running');
+function setClock(T) {
+  if (audioLive()) { P.base = A.ctx.currentTime - T; P.mode = 'audio'; }
+  else { P.perf0 = performance.now() - T * 1000; P.mode = 'perf'; }
+}
 function now() {
   if (!P.on) return 0;
-  if (A.ctx && A.ctx.state === 'running') return A.ctx.currentTime - P.base;
-  if (A.ctx) return P.frozen !== undefined ? P.frozen : A.ctx.currentTime - P.base;
-  return (performance.now() - P.perf0) / 1000;
+  if (P.held !== null) return P.held;
+  if (P.mode === 'audio') { const T = A.ctx.currentTime - P.base; if (!audioLive()) setClock(T); return T; }
+  const T = (performance.now() - P.perf0) / 1000;
+  if (audioLive()) setClock(T);
+  return T;
 }
 function pump() {
   if (!P.on || !A.ctx || A.ctx.state !== 'running') return;
@@ -1099,7 +1113,7 @@ setInterval(pump, 200);
 function start() {
   P.on = true; P.ended = false; P.next = 0; $('end').classList.remove('on');
   const from = P.started ? 0 : FROM; P.started = true;
-  if (A.ctx) { P.base = A.ctx.currentTime + .25 - from; } else { P.perf0 = performance.now() + 250 - from * 1000; }
+  P.held = null; setClock(from - .25);
   pump();
 }
 function frame() {
@@ -1107,10 +1121,12 @@ function frame() {
   if (P.on) {
     pump(); render(Math.max(0, T));
     if (T >= END_AT && !P.ended) { P.ended = true; endCard(); }
-    if (A.ctx && A.ctx.state === 'running') P.frozen = undefined;
   }
+  $('tapSound').classList.toggle('hide', !(P.on && !P.ended && P.held === null && A.ctx && !audioLive() && T > 1.5));
   requestAnimationFrame(frame);
 }
+// Any tap anywhere tries to start the sound (iPhones only allow it from a finished tap).
+['pointerup', 'touchend', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, () => audioInit(), { passive: true }));
 function endCard() {
   $('endHi').textContent = WHO.test ? 'Merry Christmas! 🎄' : `Merry Christmas, ${WHO.me}! 🎄`;
   $('endName').textContent = WHO.to;
@@ -1122,10 +1138,10 @@ function endCard() {
 // If the phone locks or another app opens, the sound stops; offer one tap to pick up again.
 document.addEventListener('visibilitychange', () => {
   if (!P.on || P.ended) return;
-  if (document.hidden) { if (A.ctx) { P.frozen = A.ctx.currentTime - P.base; try { A.ctx.suspend(); } catch (e) {} } else { P.hiddenAt = performance.now(); } }
-  else { if (A.ctx) $('pause').classList.remove('hide'); else if (P.hiddenAt) { P.perf0 += performance.now() - P.hiddenAt; P.hiddenAt = 0; } }
+  if (document.hidden) { if (P.held === null) P.held = now(); if (A.ctx) { try { A.ctx.suspend(); } catch (e) {} } }
+  else if (P.held !== null) { $('pause').classList.remove('hide'); }
 });
-$('resumeBtn').addEventListener('click', () => { audioInit(); $('pause').classList.add('hide'); });
+$('resumeBtn').addEventListener('click', () => { audioInit(); $('pause').classList.add('hide'); const T = P.held; P.held = null; if (T !== null) setClock(T); });
 $('againBtn').addEventListener('click', () => { audioInit(); $('end').classList.remove('on'); setTimeout(start, 400); });
 
 // ====================================================================================
@@ -1139,7 +1155,7 @@ function intro() {
   for (let i = 0; i < 26; i++) { const f = document.createElement('i'); f.style.left = (r() * 100) + 'vw'; f.style.animationDuration = (6 + r() * 7) + 's'; f.style.animationDelay = (-r() * 12) + 's'; const sz = 4 + r() * 6; f.style.width = f.style.height = sz + 'px'; fl.appendChild(f); }
   let seen = false; try { seen = localStorage.getItem('fsanta-seen-' + TOKEN) === '1'; } catch (e) {}
   if (seen) $('seenBtn').classList.remove('hide');
-  $('seenBtn').addEventListener('click', () => { $('intro').classList.add('gone'); P.on = true; P.ended = true; render(90); endCard(); });
+  $('seenBtn').addEventListener('click', () => { $('intro').classList.add('gone'); P.on = true; P.ended = true; P.held = 90; render(90); endCard(); });
   const wrap = $('envWrap'), ring = $('ringFill'), HOLD = 1.4;
   let held = 0, down = false, last = 0, done = false;
   const press = e => { if (done) return; e.preventDefault(); audioInit(); down = true; last = performance.now(); };
